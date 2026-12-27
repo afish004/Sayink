@@ -1,0 +1,49 @@
+name: Bug 反馈 / Bug Report
+description: 遇到闪退、识别异常、快捷键失灵或界面显示问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！请尽量填写以下信息，方便快速定位并修复。
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / OS
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS (Apple Silicon M1/M2/M3/M4)
+        - macOS (Intel)
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Sayink 版本 / Version
+      placeholder: "例如：v1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / What happened?
+      placeholder: 请简述遇到了什么问题，以及预期表现。
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. 启动 Sayink
+        2. 按住右 Alt 说话...
+        3. 观察到...
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息（截图 / 目标软件名 / 麦克风型号，可选）
+      placeholder: 例如：发生在飞书 / 微信 / 远程桌面，或附上截图。

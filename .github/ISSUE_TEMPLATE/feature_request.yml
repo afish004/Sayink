@@ -1,0 +1,25 @@
+name: 功能建议 / Feature Request
+description: 提出新功能想法或交互体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么痛点？ / What problem does this solve?
+      placeholder: 例如：在某类场景下希望能够...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的实现方式 / Proposed solution
+      placeholder: 简述你理想中的交互或功能效果。
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 架构原则确认
+      options:
+        - label: 该建议不会破坏 Sayink「纯本地离线、低占用、简洁无打扰」的核心定位
