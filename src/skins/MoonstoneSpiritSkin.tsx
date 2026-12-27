@@ -260,18 +260,21 @@ export const MoonstoneSpiritSkin: React.FC<{ dark?: boolean }> = ({ dark = false
         const near = e.payload.dist < 180;
         cursorNearRef.current = near;
         const now = performance.now();
-        // Dynamic 60fps eye tracking anywhere on screen while mouse moves; drops back to low-power once mouse stops!
+        // Only wake high-fps eye tracking when awake or cursor approaches the Pearl!
         if (p.expr !== "doze" || near) {
-          p.lastCursorMove = now;
           if (near) {
+            p.lastCursorMove = now;
             p.lastActivity = now;
             if (p.expr === "doze") {
               p.expr = "normal";
               p.hopV = -3.4;
               tactileSound.drop(1.22);
             }
+            wakeRenderRef.current?.();
+          } else {
+            // Far cursor: gently update gaze at calm cadence without forcing 60fps GPU spin!
+            p.lastCursorMove = now;
           }
-          wakeRenderRef.current?.();
         }
       });
       unlistenBar = await listen("toggle-control-bar", () => {
@@ -439,22 +442,27 @@ export const MoonstoneSpiritSkin: React.FC<{ dark?: boolean }> = ({ dark = false
       const p = phys.current;
 
       const gazeSettling =
-        p.expr !== "doze" && Math.hypot(p.targetGx - p.gx, p.targetGy - p.gy) > 0.08;
+        p.expr !== "doze" && Math.hypot(p.targetGx - p.gx, p.targetGy - p.gy) > 0.15;
       const isHighActivity =
         store.phase !== "idle" ||
         cursorNearRef.current ||
-        gazeSettling ||
         p.particles.length > 0 ||
         p.flyingSpark !== null ||
         Math.abs(p.hopY) > 0.15 ||
         Math.abs(p.hopV) > 0.15 ||
         p.blushAlpha > 0.02 ||
-        p.blink > 0.05 ||
+        (p.expr !== "doze" && p.blink > 0.05) ||
         (p.expr !== "normal" && p.expr !== "doze") ||
-        now - p.lastCursorMove < 650 ||
-        now - p.lastActivity < 1000;
+        now - p.lastActivity < 900;
 
-      const nextDelay = isHighActivity ? 0 : p.expr === "doze" ? 320 : 120; // Dynamic 60fps when active/moving | 8fps calm | 3fps doze
+      // 60fps ONLY when active/near/animating | 24fps gentle gaze settle | 6fps calm | 1.5fps doze (~0% GPU/CPU!)
+      const nextDelay = isHighActivity
+        ? 0
+        : gazeSettling
+          ? 42
+          : p.expr === "doze"
+            ? 650
+            : 165;
 
       const t = now * 0.001;
       const talking = store.phase === "listening";
@@ -508,20 +516,24 @@ export const MoonstoneSpiritSkin: React.FC<{ dark?: boolean }> = ({ dark = false
         p.expr = "normal";
       }
 
-      if (now > p.nextBlink) {
-        p.blink = 1;
-        if (p.doubleBlinkPending) {
-          p.doubleBlinkPending = false;
-          p.nextBlink = now + 2600 + Math.random() * 3400;
-        } else if (Math.random() < 0.28 && p.expr !== "doze") {
-          // Lively natural double-blink!
-          p.doubleBlinkPending = true;
-          p.nextBlink = now + 150;
-        } else {
-          p.nextBlink = now + 2400 + Math.random() * 3200;
+      if (p.expr === "doze") {
+        p.blink = 0;
+      } else {
+        if (now > p.nextBlink) {
+          p.blink = 1;
+          if (p.doubleBlinkPending) {
+            p.doubleBlinkPending = false;
+            p.nextBlink = now + 2600 + Math.random() * 3400;
+          } else if (Math.random() < 0.28) {
+            // Lively natural double-blink!
+            p.doubleBlinkPending = true;
+            p.nextBlink = now + 150;
+          } else {
+            p.nextBlink = now + 2400 + Math.random() * 3200;
+          }
         }
+        p.blink *= 0.76;
       }
-      p.blink *= 0.76;
 
       // Curious idle daydream micro-glances when mouse rests still
       if (store.phase === "idle" && p.expr === "normal" && now - p.lastCursorMove > 4200 && now > p.nextGlance) {
@@ -558,9 +570,12 @@ export const MoonstoneSpiritSkin: React.FC<{ dark?: boolean }> = ({ dark = false
       if (c) {
         const cw = 114;
         const ch = 114;
-        if (c.width !== cw * dpr) {
-          c.width = cw * dpr;
-          c.height = ch * dpr;
+        // CRITICAL: Always compare rounded integer dimensions! Otherwise 125%/150% DPI (114*1.25=142.5) reallocates GPU texture EVERY frame!
+        const targetW = Math.round(cw * dpr);
+        const targetH = Math.round(ch * dpr);
+        if (c.width !== targetW || c.height !== targetH) {
+          c.width = targetW;
+          c.height = targetH;
         }
         const ctx = c.getContext("2d");
         if (ctx) {

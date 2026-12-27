@@ -624,9 +624,10 @@ impl SenseVoiceEngine {
         let c_decoding = CString::new("greedy_search").unwrap();
         let c_empty = CString::new("").unwrap();
 
+        // Cap intra-op threads to 2..3 so ONNX Runtime never starves foreground apps or spins laptop fans!
         let num_threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 4) as i32)
-            .unwrap_or(4);
+            .map(|n| if n.get() >= 12 { 3 } else { 2 })
+            .unwrap_or(2);
 
         let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
         cfg.feat_config.sample_rate = SAMPLE_RATE;

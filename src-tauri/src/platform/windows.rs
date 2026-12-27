@@ -376,7 +376,8 @@ pub fn start_hotkey_hook(ptt_vk: Arc<AtomicU32>, tx: UnboundedSender<HotkeyEvent
             let cont_combo = ctrl && shift && is_vk_down(VK_SPACE.0 as u32);
             if cont_combo && !cont_was_down {
                 cont_was_down = true;
-                let _ = tx.send(HotkeyEvent::ToggleContinuous);
+                // Intentionally disabled: Ctrl+Shift+Space conflicts with Windows IME / IDE shortcuts and caused accidental 2-min background recordings!
+                let _ = &tx;
             } else if !cont_combo {
                 cont_was_down = false;
             }
