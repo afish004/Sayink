@@ -1,0 +1,28 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+dist-portable/
+src-tauri/target/
+src-tauri/gen/schemas/
+.cargo/
+
+# Legacy Python prototype & large offline AI models / native DLLs (shipped in Releases, not Git)
+engine/
+models/
+*.dll
+*.dylib
+*.exe
+*.dmg
+*.msi
+*.log
+SETUP_ON_NEW_PC.md
+
+# User private secrets & custom configs
+.env
+.env.*
+HANDOFF.md
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

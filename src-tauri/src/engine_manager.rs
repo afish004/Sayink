@@ -1,0 +1,305 @@
+use crate::asr::{self, SenseVoiceEngine};
+use crate::audio::{self, AudioRecorder};
+use crate::config::{matches_game_process, AppConfig};
+use crate::platform;
+use crate::polish::polish_spoken_text;
+use crate::protocol::HistoryItem;
+use crate::translator;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc::{self, UnboundedSender};
+
+pub struct EngineManager {
+    pub cmd_tx: UnboundedSender<Value>,
+}
+
+impl EngineManager {
+    pub fn start(
+        app: AppHandle,
+        config: Arc<Mutex<AppConfig>>,
+        history: Arc<Mutex<Vec<HistoryItem>>>,
+    ) -> Self {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<Value>();
+
+        let recorder = Arc::new(AudioRecorder::new());
+        let asr_engine: Arc<Mutex<Option<SenseVoiceEngine>>> = Arc::new(Mutex::new(None));
+        let last_speech_ts = Arc::new(Mutex::new(Instant::now()));
+        let idle_trimmed = Arc::new(Mutex::new(true));
+
+        // 1. Load offline SenseVoice-Small int8 engine directly in-process (zero Python, <1s cold start!)
+        let asr_init = asr_engine.clone();
+        let app_init = app.clone();
+        let cfg_init = config.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let root = asr::locate_app_root();
+            match SenseVoiceEngine::load(&root) {
+                Ok(engine) => {
+                    *asr_init.lock().unwrap() = Some(engine);
+                    let _ = app_init.emit("engine-connected", true);
+                    let (tier, en_tr) = {
+                        let c = cfg_init.lock().unwrap();
+                        (c.memory_tier.clone(), c.enable_translation)
+                    };
+                    let _ = app_init.emit(
+                        "engine-event",
+                        json!({
+                            "type": "engine_ready",
+                            "memory_tier": tier,
+                            "enable_translation": en_tr,
+                            "devices": audio::list_input_devices(),
+                            "models": [{ "id": "sense-voice", "name": "SenseVoice-Small (Pure Rust)", "size_mb": 228.5, "installed": true }],
+                        }),
+                    );
+                }
+                Err(err) => {
+                    eprintln!("[Sayink ASR] Failed to load SenseVoice: {err}");
+                    let _ = app_init.emit("engine-connected", false);
+                    let _ = app_init.emit("engine-event", json!({ "type": "error", "message": err }));
+                }
+            }
+        });
+
+        // 2. Idle OS working-set trimmer (returns ONNX scratch heap pages to Windows 20s after last speech)
+        let rec_trim = recorder.clone();
+        let ts_trim = last_speech_ts.clone();
+        let trimmed_flag = idle_trimmed.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                if rec_trim.is_running() {
+                    continue;
+                }
+                let idle_secs = ts_trim.lock().unwrap().elapsed().as_secs();
+                let mut done = trimmed_flag.lock().unwrap();
+                if idle_secs >= 20 && !*done {
+                    *done = true;
+                    asr::trim_os_memory();
+                }
+            }
+        });
+
+        // 3. Direct in-process command loop (zero WebSocket serialization overhead!)
+        let app_cmd = app.clone();
+        let cfg_cmd = config.clone();
+        let hist_cmd = history.clone();
+        tauri::async_runtime::spawn(async move {
+            while let Some(cmd) = cmd_rx.recv().await {
+                let kind = cmd.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                match kind {
+                    "start_recording" => {
+                        let mode = cmd
+                            .get("mode")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("ptt")
+                            .to_string();
+                        if recorder.is_running() {
+                            continue;
+                        }
+                        *last_speech_ts.lock().unwrap() = Instant::now();
+                        *idle_trimmed.lock().unwrap() = false;
+
+                        let input_dev = cfg_cmd.lock().unwrap().input_device;
+                        let app_m = app_cmd.clone();
+                        match recorder.start(input_dev, move |energy, bands| {
+                            let _ = app_m.emit(
+                                "engine-event",
+                                json!({
+                                    "type": "audio_level",
+                                    "energy": energy,
+                                    "spectrum": bands,
+                                }),
+                            );
+                        }) {
+                            Ok(()) => {
+                                let _ = app_cmd.emit(
+                                    "engine-event",
+                                    json!({ "type": "state", "value": "listening", "mode": mode }),
+                                );
+                            }
+                            Err(err) => {
+                                let _ = app_cmd.emit(
+                                    "engine-event",
+                                    json!({ "type": "error", "message": err }),
+                                );
+                                let _ = app_cmd.emit(
+                                    "engine-event",
+                                    json!({ "type": "state", "value": "idle" }),
+                                );
+                            }
+                        }
+                    }
+                    "stop_recording" => {
+                        if !recorder.is_running() {
+                            let _ = app_cmd.emit(
+                                "engine-event",
+                                json!({ "type": "state", "value": "idle" }),
+                            );
+                            continue;
+                        }
+                        *last_speech_ts.lock().unwrap() = Instant::now();
+                        let samples = recorder.stop_and_take_audio();
+                        let _ = app_cmd.emit(
+                            "engine-event",
+                            json!({ "type": "state", "value": "polishing" }),
+                        );
+
+                        let asr_ref = asr_engine.clone();
+                        let app_fin = app_cmd.clone();
+                        let cfg_fin = cfg_cmd.clone();
+                        let hist_fin = hist_cmd.clone();
+
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let (raw_text, lang, asr_ms) = {
+                                let guard = asr_ref.lock().unwrap();
+                                match guard.as_ref() {
+                                    Some(eng) => eng.transcribe(&samples),
+                                    None => (String::new(), "zh".to_string(), 0),
+                                }
+                            };
+                            let text = polish_spoken_text(&raw_text, &lang);
+                            if text.is_empty() {
+                                let _ = app_fin.emit(
+                                    "engine-event",
+                                    json!({ "type": "state", "value": "idle" }),
+                                );
+                                return;
+                            }
+
+                            let id = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            let ts = id / 1000;
+
+                            let (game_guard, games, click_through, enable_tr, tr_dir) = {
+                                let c = cfg_fin.lock().unwrap();
+                                (
+                                    c.game_guard_enabled,
+                                    c.game_processes.clone(),
+                                    c.click_through,
+                                    c.enable_translation,
+                                    c.translation_direction.clone(),
+                                )
+                            };
+
+                            let fg_proc = platform::get_foreground_process_name().unwrap_or_default();
+                            let blocked_by_game = game_guard && matches_game_process(&fg_proc, &games);
+                            let should_paste = !blocked_by_game && !click_through && !text.is_empty();
+                            let is_remote = is_remote_desktop_process(&fg_proc);
+
+                            if let Ok(mut hist) = hist_fin.lock() {
+                                hist.insert(
+                                    0,
+                                    HistoryItem {
+                                        id,
+                                        text: text.clone(),
+                                        lang: lang.clone(),
+                                        asr_ms,
+                                        translation: None,
+                                        translate_ms: None,
+                                        pasted: should_paste,
+                                        timestamp: ts,
+                                    },
+                                );
+                                if hist.len() > 80 {
+                                    hist.truncate(80);
+                                }
+                            }
+                            crate::refresh_tray_history(&app_fin);
+
+                            // Emit final_text immediately for zero-delay UI & paste!
+                            let _ = app_fin.emit(
+                                "engine-event",
+                                json!({
+                                    "type": "final_text",
+                                    "id": id,
+                                    "text": text,
+                                    "lang": lang,
+                                    "asr_ms": asr_ms,
+                                    "pasted": should_paste,
+                                    "game_blocked": blocked_by_game,
+                                    "foreground_process": fg_proc,
+                                }),
+                            );
+
+                            if should_paste {
+                                let paste_txt = text.clone();
+                                std::thread::spawn(move || {
+                                    if let Err(err) =
+                                        platform::paste_text_preserving_clipboard(&paste_txt, is_remote)
+                                    {
+                                        eprintln!("[Sayink] Paste error: {err}");
+                                    }
+                                });
+                            }
+
+                            // Async zero-RAM bypass translation (runs strictly after paste, never blocks!)
+                            if enable_tr {
+                                let app_tr = app_fin.clone();
+                                let hist_tr = hist_fin.clone();
+                                std::thread::spawn(move || {
+                                    if let Some(tr) =
+                                        translator::translate_online_cached(&text, &lang, &tr_dir)
+                                    {
+                                        if let Ok(mut hist) = hist_tr.lock() {
+                                            if let Some(item) = hist.iter_mut().find(|h| h.id == id) {
+                                                item.translation = Some(tr.text.clone());
+                                                item.translate_ms = Some(tr.ms);
+                                            }
+                                        }
+                                        let _ = app_tr.emit(
+                                            "engine-event",
+                                            json!({
+                                                "type": "translation",
+                                                "id": id,
+                                                "text": tr.text,
+                                                "direction": tr.direction,
+                                                "ms": tr.ms,
+                                            }),
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    "list_devices" => {
+                        let _ = app_cmd.emit(
+                            "engine-event",
+                            json!({ "type": "devices", "items": audio::list_input_devices() }),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        Self { cmd_tx }
+    }
+
+    pub fn send(&self, cmd: Value) {
+        let _ = self.cmd_tx.send(cmd);
+    }
+
+    pub fn shutdown(&self) {
+        // Pure-Rust in-process engine: zero external child processes to kill!
+    }
+}
+
+fn is_remote_desktop_process(proc_name: &str) -> bool {
+    let low = proc_name.trim().to_ascii_lowercase();
+    low.starts_with("gameviewer")
+        || matches!(
+            low.as_str(),
+            "uuremote.exe"
+                | "todesk.exe"
+                | "sunloginclient.exe"
+                | "mstsc.exe"
+                | "rustdesk.exe"
+                | "anydesk.exe"
+                | "teamviewer.exe"
+                | "parsecd.exe"
+                | "moonlight.exe"
+        )
+}
