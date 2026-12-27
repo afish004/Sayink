@@ -1,79 +1,118 @@
 <div align="center">
 
-<img src="./docs/banner.jpg" alt="Sayink — Pure-Rust Offline Voice to Ink" width="100%" />
+<a href="https://github.com/afish004/Sayink/releases/latest">
+  <img src="./docs/banner.jpg" alt="Sayink — Pure-Rust Offline Voice to Ink" width="100%" />
+</a>
+
+<br />
 
 # Sayink
 
-**Hold to speak, release to land clean text in `0.16s` · Pure-Rust Offline Desktop Voice Input**
+**Speak softly, land cleanly as ink · Pure-Rust Offline Desktop Voice Input**  
+<sub>Hold to speak, release to drop clean text into any app in <code>0.16s</code> — Zero Python, Zero GPU, 100% Local</sub>
 
-[![CI](https://github.com/afish004/Sayink/actions/workflows/ci.yml/badge.svg)](https://github.com/afish004/Sayink/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/afish004/Sayink?color=111827&label=Release)](https://github.com/afish004/Sayink/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS-4b5563)](https://github.com/afish004/Sayink/releases)
-[![Engine](https://img.shields.io/badge/Engine-Pure%20Rust%20%2B%20SenseVoice-orange)](https://github.com/k2-fsa/sherpa-onnx)
+<br />
 
-[简体中文](./README.md) · **English** · [Download Portable Release](https://github.com/afish004/Sayink/releases/latest) · [Changelog](./CHANGELOG.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/afish004/Sayink/ci.yml?branch=main&style=flat-square&color=18181b&labelColor=27272a&label=CI)](https://github.com/afish004/Sayink/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/afish004/Sayink?style=flat-square&color=18181b&labelColor=27272a&label=Release)](https://github.com/afish004/Sayink/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows%20%7C%20macOS-18181b?style=flat-square&labelColor=27272a&label=Platform)](https://github.com/afish004/Sayink/releases/latest)
+[![License](https://img.shields.io/badge/MIT-18181b?style=flat-square&labelColor=27272a&label=License)](./LICENSE)
+
+<br />
+
+**[Download Portable (Windows)](https://github.com/afish004/Sayink/releases/latest)** &nbsp;·&nbsp; **[Quick Start](#quick-start)** &nbsp;·&nbsp; **[Architecture](#architecture--specs)** &nbsp;·&nbsp; **[简体中文](./README.md)**
 
 </div>
 
 ---
 
-## What is Sayink?
+<br />
 
-**Sayink** is a **100% offline, free, open-source** desktop push-to-talk speech-to-text assistant built with **Tauri v2 (Rust)**, **React / Canvas2D**, and **`sherpa-onnx` (`SenseVoice-Small int8`)**.  
-Hold a global hotkey in **any app** (IDE, browser, Slack, WeChat, Word), speak naturally, and release — clean punctuated text lands directly at your cursor in **`~0.16s`**.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>⚡ 0.16s Offline-First ASR</h3>
+      Powered by local <code>SenseVoice-Small (int8)</code>. Works completely offline — your voice never leaves your machine.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🦀 Pure Rust · Zero Dependencies</h3>
+      No Python runtime, no discrete GPU, no account. Runs effortlessly on everyday laptop CPUs out of the box.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>✍️ Sub-0.05ms Fluency Engine</h3>
+      Removes stutters and fillers, handles spoken self-corrections, auto-formats lists, and hot-reloads <code>hotwords.txt</code>.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🫧 Living Pearl HUD</h3>
+      Dual Moonstone / Obsidian themes, pixel-accurate click-through, 120Hz native drag, and <code>3fps</code> idle sleep.
+    </td>
+  </tr>
+</table>
 
-- **Zero Python, Zero GPU required**: Single Pure-Rust process running fast on everyday laptop CPUs.
-- **100% Local & Private**: Your audio never leaves your machine; works completely offline.
-- **Built for Natural Speech**: Sub-0.05ms filler removal, stutter cleanup, spoken self-correction, voice cancel, and auto numbered lists.
+<br />
+
+## Dual Craft Themes
 
 <p align="center">
-  <img src="./docs/showcase.jpg" alt="Sayink Moonstone Light and Obsidian Dark Themes" width="100%" />
+  <img src="./docs/showcase.jpg" alt="Sayink Moonstone Light & Obsidian Dark" width="100%" />
 </p>
 
 ---
 
-## 30-Second Quick Start
+## Raw Speech → Clean Ink
 
-1. **Download** `Sayink-Windows-x64-Portable.zip` (`163.9 MB`, offline model bundled) from [Releases](https://github.com/afish004/Sayink/releases/latest).
-2. **Launch**: Unzip and double-click **`Sayink.exe`** — no installer, no Python, no login.
-3. **Dictate anywhere**: Focus any text field, **hold `Right Alt`** (`Right Command` on macOS), speak, and release.
+Built-in Pure-Rust post-processing runs in `<0.05ms` locally before pasting — zero cloud latency, zero API fees:
+
+| Pattern | Spoken Input | Sayink `0.16s` Output |
+| :--- | :--- | :--- |
+| **Stutters & Choppy Pauses** | 呃，然后就是，我一句话还没说完。但是，你中间分了，很多逗号。 | 我一句话还没说完，但是你中间分了很多逗号。 |
+| **Spoken Self-Correction** | 明天三点，不对，四点开会，慢慢来。 | 明天四点开会，慢慢来。 |
+| **Auto Numbered Lists** | 第一把延迟降下来，第二把内存控制住，第三把准确率拉满。 | `1.` 把延迟降下来<br/>`2.` 把内存控制住<br/>`3.` 把准确率拉满。 |
+| **Voice Cancel** | 刚才那段说乱了，算了不用了。 | *(Silently discarded — never pollutes cursor)* |
+
+> **Optional Bilingual Slip**: When online, an async translated preview floats beside the orb without stealing focus or touching your paste target; degrades silently offline.
+
+---
+
+## Quick Start
+
+1. Download `Sayink-Windows-x64-Portable.zip` (`163.9 MB`, offline model bundled) from **[Releases](https://github.com/afish004/Sayink/releases/latest)**.
+2. Unzip and double-click **`Sayink.exe`**.
+3. Focus **any text field**, hold the push-to-talk key, speak, and release.
 
 | Control | Action |
 | :--- | :--- |
-| **Hold `Right Alt` / `Right Cmd`** | Record & auto-paste on release (up to 2 minutes per utterance) |
-| **Left-click / Drag Orb** | Playful reactions / smooth 120Hz drag (transparent space is 100% click-through) |
-| **Right-click Orb** | Toggle compact control strip (Theme, Eyes, Translation, Sound, Hotkey, Game Guard, Autostart) |
-| **Right-click Tray Icon** | Copy last utterance, 5-item history, edit custom dictionary (`hotwords.txt`), settings, quit |
+| **Hold `Right Alt`** (`Right Command` on macOS) | Record & auto-paste at cursor (up to 2 minutes per utterance) |
+| **Left-click / Drag Orb** | 120Hz drag / playful reactions (transparent area is 100% click-through) |
+| **Right-click Orb** | Toggle compact strip: Theme, Eyes, Translation, Sound, Hotkey, Game Guard, Autostart |
+| **Right-click Tray Icon** | Copy last utterance, 5-item history, custom dictionary (`hotwords.txt`), settings, quit |
 
 ---
 
-## Key Features
+## Architecture & Specs
 
-- **Fast Offline ASR (`~0.16s`)**: `sherpa-onnx v2.0.4` C-API + `SenseVoice-Small (int8)` supporting ZH / EN / YUE / JA / KO with automatic punctuation, 5-tap anti-aliasing resampler, and 80Hz fan-noise high-pass filter.
-- **Sub-0.05ms Fluency Engine**: Strips stutters & fillers, handles spoken self-corrections & cancel phrases, repairs choppy commas, formats spoken numbered lists, and hot-reloads `hotwords.txt`.
-- **Non-Intrusive Living Pearl HUD**: Dual themes (Moonstone Light / Obsidian Dark), pixel-accurate dynamic click-through, and automatic `3fps` low-power sleep after 14s idle.
-- **Async Bypass Translation**: Optional floating bilingual preview slip when online (never blocks paste or steals focus); degrades silently when offline.
+<p align="center">
+  <img src="./docs/architecture.jpg" alt="Sayink 100% Local 0.16s Pipeline Architecture" width="100%" />
+</p>
 
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-  A["Mic Input (cpal)"] --> B["5-Tap Anti-Alias\n+ 80Hz High-Pass DSP"]
-  B --> C["sherpa-onnx v2.0.4\nSenseVoice-Small int8"]
-  C --> D["Pure-Rust Fluency\nEngine (<0.05ms)"]
-  D --> E["SendInput / CGEvent\nInstant Paste"]
-  D -. "Optional Async" .-> F["Floating Bilingual Slip"]
-```
-
-- **Honest Footprint**: Core binary `6.7 MB`; portable zip `163.9 MB` (`257.8 MB` extracted including the `228.5 MB` int8 offline model); WebView2 UI + runtime uses `~120–180 MB` RAM, `< 0.5%` idle CPU.
-- **Platforms**: Windows 10/11 64-bit (Intel & AMD); macOS (Apple Silicon & Intel via GitHub Actions).
+| Spec | Measured |
+| :--- | :--- |
+| **Binary / Portable Archive** | `6.7 MB` single executable · `163.9 MB` portable zip (includes `228.5 MB` int8 model) |
+| **Hardware & Runtime** | Zero Python · Zero GPU required · Intel & AMD 64-bit CPUs |
+| **Idle Footprint** | `< 0.5%` idle CPU · `~120–180 MB` total RAM including system WebView2 UI |
+| **Languages & OS** | ZH / EN / YUE / JA / KO (auto punctuation) · Windows 10/11 (x64) · macOS (Apple Silicon & Intel) |
+| **Workflow Extras** | Remote desktop smart paste (UU Remote / ToDesk / Sunlogin) · Optional anti-cheat Game Guard |
 
 ---
 
-## Build from Source
+## Developer Guide & FAQ
+
+<details>
+<summary><b>🛠️ Build from Source (Windows / macOS)</b></summary>
+
+<br />
 
 ```bash
 git clone https://github.com/afish004/Sayink.git
@@ -92,9 +131,35 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
 ```
 
+</details>
+
+<details>
+<summary><b>📖 Hot-Reload Custom Dictionary (hotwords.txt)</b></summary>
+
+<br />
+
+Right-click the system tray icon → **Custom Dictionary** and add `wrong=correct` pairs (one per line). Takes effect instantly with zero extra memory.
+
+</details>
+
+<details>
+<summary><b>❓ FAQ (SmartScreen / Elevated Windows / macOS Permissions)</b></summary>
+
+<br />
+
+- **Windows SmartScreen**: Unsigned open-source release — click *More info* → *Run anyway*.
+- **Pasting into Administrator windows**: Windows UIPI requires running `Sayink.exe` as Administrator to inject input into elevated apps.
+- **macOS first run**: Grant **Microphone** and **Accessibility** permissions in *System Settings → Privacy & Security*.
+
+</details>
+
 ---
 
-## Contributing & License
+<div align="center">
 
-Pull requests and issues are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md).  
-Licensed under the [MIT License](./LICENSE). Powered by [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [FunAudioLLM/SenseVoice](https://github.com/FunAudioLLM/SenseVoice).
+<sub>
+Issues & PRs welcome — see <a href="./CONTRIBUTING.md">CONTRIBUTING.md</a> & <a href="./CHANGELOG.md">CHANGELOG.md</a><br />
+Released under the <a href="./LICENSE">MIT License</a> · Powered by <a href="https://github.com/k2-fsa/sherpa-onnx">sherpa-onnx</a> & <a href="https://github.com/FunAudioLLM/SenseVoice">SenseVoice</a>
+</sub>
+
+</div>
