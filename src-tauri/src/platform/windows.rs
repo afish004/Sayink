@@ -6,20 +6,25 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, POINT, RECT, WPARAM,
+};
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL, VK_F2, VK_LBUTTON,
-    VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SPACE, VK_TAB, VK_V,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL,
+    VK_F2, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+    VK_SPACE, VK_TAB, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, PostMessageW, SetWindowLongPtrW, SetWindowPos, GUITHREADINFO,
+    GUI_INMENUMODE, GUI_POPUPMENUMODE, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, WM_CANCELMODE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 /// Acquire a single-instance OS mutex so double-clicking Sayink.exe NEVER spawns duplicate hotkey listeners!
@@ -221,17 +226,21 @@ pub fn get_foreground_process_name() -> Option<String> {
 
 fn make_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 };
+    let mut flags = if key_up {
+        KEYEVENTF_KEYUP
+    } else {
+        Default::default()
+    };
+    if vk == VK_RMENU || vk == VK_RCONTROL {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: scan,
-                dwFlags: if key_up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -239,11 +248,53 @@ fn make_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
+/// Inject Windows unassigned dummy key (0xE8, same as AutoHotkey #MenuMaskKey) while Alt is held
+/// so releasing RightAlt/LeftAlt NEVER activates native Win32 Menu Bars (Sublime Text / Word / Notepad++ / Excel)!
+fn send_alt_menu_mask() {
+    const VK_MENU_MASK: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+    let mask = [
+        make_key_input(VK_MENU_MASK, false),
+        make_key_input(VK_MENU_MASK, true),
+    ];
+    unsafe {
+        SendInput(&mask, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// If the foreground Win32 window (e.g. Sublime Text / Notepad++ / Word) still entered Menu Bar mode,
+/// exit it cleanly via WM_CANCELMODE without sending Escape (which could dismiss dialogs or Vim modes).
+fn dismiss_foreground_menu_bar_if_active() {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return;
+        }
+        let tid = GetWindowThreadProcessId(fg, None);
+        if tid == 0 {
+            return;
+        }
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(tid, &mut info).is_ok() {
+            let in_menu = (info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0)) != 0;
+            if in_menu {
+                let target = if !info.hwndFocus.0.is_null() {
+                    info.hwndFocus
+                } else {
+                    fg
+                };
+                let _ = PostMessageW(target, WM_CANCELMODE, WPARAM(0), LPARAM(0));
+                thread::sleep(Duration::from_millis(12));
+            }
+        }
+    }
+}
+
 /// Preserve existing clipboard text -> write text (with 3-attempt lock retry) -> SendInput Ctrl+V -> restore original clipboard.
-/// When `is_remote_desktop` is true (UU Remote / GameViewer / ToDesk / Sunlogin / RDP / Parsec):
-/// - Wait 380ms before Ctrl+V so network clipboard sync reaches the remote PC first;
-/// - Send hardware-scancode stepped Ctrl -> V -> V_up -> Ctrl_up (remote gaming clients drop 0ms batched keys!);
-/// - Wait 900ms before restoring local clipboard so remote paste never races with restore.
+/// Works seamlessly across Electron (VS Code / Feishu / Chrome), native Win32 menu-bar apps (Sublime Text / Word / Notepad++),
+/// and remote desktop clients (UU Remote / GameViewer / ToDesk / Sunlogin / RDP / Parsec).
 pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> Result<(), String> {
     let mut previous: Option<String> = None;
     let mut wrote = false;
@@ -270,47 +321,52 @@ pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> R
         return Err(last_err);
     }
 
-    thread::sleep(Duration::from_millis(if is_remote_desktop { 450 } else { 8 }));
+    thread::sleep(Duration::from_millis(if is_remote_desktop { 450 } else { 10 }));
+
+    // Only release Alt if physically still held (masked with 0xE8 so releasing it NEVER focuses a Win32 menu bar!)
+    let ralt_down = is_vk_down(VK_RMENU.0 as u32);
+    let lalt_down = is_vk_down(VK_LMENU.0 as u32);
+    if ralt_down || lalt_down {
+        send_alt_menu_mask();
+        let mut rel = Vec::with_capacity(2);
+        if ralt_down {
+            rel.push(make_key_input(VK_RMENU, true));
+        }
+        if lalt_down {
+            rel.push(make_key_input(VK_LMENU, true));
+        }
+        unsafe {
+            SendInput(&rel, std::mem::size_of::<INPUT>() as i32);
+        }
+        thread::sleep(Duration::from_millis(if is_remote_desktop { 25 } else { 8 }));
+    }
+
+    if !is_remote_desktop {
+        dismiss_foreground_menu_bar_if_active();
+    }
 
     unsafe {
-        if is_remote_desktop {
-            // Stepped physical VK_LCONTROL + VK_V with hardware scan codes for remote clients (GameViewer / ToDesk / Parsec)
-            let rel_alt = [make_key_input(VK_RMENU, true), make_key_input(VK_LMENU, true)];
-            SendInput(&rel_alt, std::mem::size_of::<INPUT>() as i32);
-            thread::sleep(Duration::from_millis(25));
+        let step_ms = if is_remote_desktop { 40 } else { 5 };
+        let ctrl_down = [make_key_input(VK_LCONTROL, false)];
+        SendInput(&ctrl_down, std::mem::size_of::<INPUT>() as i32);
+        thread::sleep(Duration::from_millis(step_ms));
 
-            let ctrl_down = [make_key_input(VK_LCONTROL, false)];
-            SendInput(&ctrl_down, std::mem::size_of::<INPUT>() as i32);
-            thread::sleep(Duration::from_millis(45));
+        let v_down = [make_key_input(VK_V, false)];
+        SendInput(&v_down, std::mem::size_of::<INPUT>() as i32);
+        thread::sleep(Duration::from_millis(step_ms));
 
-            let v_down = [make_key_input(VK_V, false)];
-            SendInput(&v_down, std::mem::size_of::<INPUT>() as i32);
-            thread::sleep(Duration::from_millis(45));
+        let v_up = [make_key_input(VK_V, true)];
+        SendInput(&v_up, std::mem::size_of::<INPUT>() as i32);
+        thread::sleep(Duration::from_millis(if is_remote_desktop { 30 } else { 5 }));
 
-            let v_up = [make_key_input(VK_V, true)];
-            SendInput(&v_up, std::mem::size_of::<INPUT>() as i32);
-            thread::sleep(Duration::from_millis(30));
-
-            let ctrl_up = [make_key_input(VK_LCONTROL, true)];
-            SendInput(&ctrl_up, std::mem::size_of::<INPUT>() as i32);
-        } else {
-            // Blazing-fast local paste (8ms)
-            let inputs = [
-                make_key_input(VK_RMENU, true),
-                make_key_input(VK_LMENU, true),
-                make_key_input(VK_LCONTROL, false),
-                make_key_input(VK_V, false),
-                make_key_input(VK_V, true),
-                make_key_input(VK_LCONTROL, true),
-            ];
-            SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-        }
+        let ctrl_up = [make_key_input(VK_LCONTROL, true)];
+        SendInput(&ctrl_up, std::mem::size_of::<INPUT>() as i32);
     }
 
     // For remote desktop sessions, keep the newly transcribed text in the clipboard (do NOT overwrite back to old clipboard!)
     // so network clipboard sync to Mac/remote PC never races with restore!
     if !is_remote_desktop {
-        thread::sleep(Duration::from_millis(115));
+        thread::sleep(Duration::from_millis(135));
         if let Some(prev) = previous {
             if let Ok(mut cb_restore) = arboard::Clipboard::new() {
                 let _ = cb_restore.set_text(prev);
@@ -347,6 +403,10 @@ pub fn start_hotkey_hook(ptt_vk: Arc<AtomicU32>, tx: UnboundedSender<HotkeyEvent
             if ptt_down {
                 release_ticks = 0;
                 if active_mode == 0 {
+                    // Mask Alt press immediately so releasing RightAlt/LeftAlt NEVER activates native Win32 Menu Bars (Sublime Text / Word / Notepad++)!
+                    if vk == VK_RMENU.0 as u32 || vk == VK_LMENU.0 as u32 {
+                        send_alt_menu_mask();
+                    }
                     if prompt_mod {
                         active_mode = 2;
                         let _ = tx.send(HotkeyEvent::PromptPttDown);

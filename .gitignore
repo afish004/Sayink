@@ -21,6 +21,7 @@ SETUP_ON_NEW_PC.md
 .env
 .env.*
 HANDOFF.md
+promo/
 
 # OS / Editor
 .DS_Store
