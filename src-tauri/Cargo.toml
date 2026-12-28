@@ -1,6 +1,6 @@
 [package]
 name = "sayink"
-version = "1.0.0"
+version = "1.0.1"
 description = "Sayink — Pure-Rust Offline Desktop Speech-to-Text & Living Pearl HUD"
 authors = ["Sayink Contributors"]
 edition = "2021"
