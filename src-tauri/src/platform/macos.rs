@@ -155,8 +155,16 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
-/// Preserve Mac clipboard -> write transcribed text -> send Command+V via CoreGraphics -> restore clipboard.
-pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> Result<(), String> {
+pub fn is_foreground_elevated_uipi_blocked() -> bool {
+    false
+}
+
+/// Preserve Mac clipboard -> write transcribed text -> send Command+V via CoreGraphics -> safely restore clipboard.
+pub fn paste_text_preserving_clipboard(
+    text: &str,
+    _fg_proc: &str,
+    is_remote_desktop: bool,
+) -> Result<bool, String> {
     let mut previous: Option<String> = None;
     let mut wrote = false;
     let mut last_err = String::new();
@@ -201,14 +209,16 @@ pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> R
     }
 
     if !is_remote_desktop {
-        thread::sleep(Duration::from_millis(140));
+        thread::sleep(Duration::from_millis(320));
         if let Some(prev) = previous {
             if let Ok(mut cb_restore) = arboard::Clipboard::new() {
-                let _ = cb_restore.set_text(prev);
+                if cb_restore.get_text().ok().as_deref() == Some(text) {
+                    let _ = cb_restore.set_text(prev);
+                }
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[inline]

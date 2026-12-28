@@ -44,8 +44,15 @@ mod fallback {
     pub fn set_autostart_enabled(_enabled: bool) -> Result<(), String> {
         Ok(())
     }
-    pub fn paste_text_preserving_clipboard(_text: &str, _is_remote_desktop: bool) -> Result<(), String> {
-        Ok(())
+    pub fn is_foreground_elevated_uipi_blocked() -> bool {
+        false
+    }
+    pub fn paste_text_preserving_clipboard(
+        _text: &str,
+        _fg_proc: &str,
+        _is_remote_desktop: bool,
+    ) -> Result<bool, String> {
+        Ok(true)
     }
     pub fn start_hotkey_hook(_ptt_vk: Arc<AtomicU32>, _tx: UnboundedSender<HotkeyEvent>) {}
 }

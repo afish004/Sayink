@@ -7,17 +7,18 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, POINT, RECT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
 };
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CAPITAL, VK_CONTROL,
-    VK_F2, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-    VK_SPACE, VK_TAB, VK_V,
+    VK_F2, VK_INSERT, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_TAB, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
@@ -224,6 +225,90 @@ pub fn get_foreground_process_name() -> Option<String> {
     }
 }
 
+fn is_token_elevated(process_handle: HANDLE) -> Option<bool> {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(process_handle, TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut std::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        if ok {
+            Some(elev.TokenIsElevated != 0)
+        } else {
+            None
+        }
+    }
+}
+
+fn is_self_elevated() -> bool {
+    static SELF_ELEV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SELF_ELEV.get_or_init(|| unsafe { is_token_elevated(GetCurrentProcess()).unwrap_or(false) })
+}
+
+/// Detect whether Windows UIPI will silently block SendInput to the current foreground window
+/// (foreground app is running as Administrator while Sayink is running as normal user).
+pub fn is_foreground_elevated_uipi_blocked() -> bool {
+    if is_self_elevated() {
+        return false;
+    }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(handle) => {
+                // If we cannot query its token or its token is elevated -> UIPI blocks SendInput!
+                let blocked = is_token_elevated(handle).unwrap_or(true);
+                let _ = CloseHandle(handle);
+                blocked
+            }
+            Err(_) => true, // ERROR_ACCESS_DENIED -> higher integrity / elevated process
+        }
+    }
+}
+
+/// Terminals where Ctrl+V prints literal `^V` instead of pasting; Shift+Insert works universally across all of them!
+pub fn is_terminal_process(proc_name: &str) -> bool {
+    let low = proc_name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "windowsterminal.exe"
+            | "mintty.exe"
+            | "putty.exe"
+            | "xshell.exe"
+            | "xshellcore.exe"
+            | "mobaxterm.exe"
+            | "alacritty.exe"
+            | "wezterm-gui.exe"
+            | "conemu.exe"
+            | "conemu64.exe"
+            | "securecrt.exe"
+            | "tabby.exe"
+            | "hyper.exe"
+            | "kitty.exe"
+            | "cmder.exe"
+    )
+}
+
 fn make_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 };
     let mut flags = if key_up {
@@ -231,7 +316,7 @@ fn make_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     } else {
         Default::default()
     };
-    if vk == VK_RMENU || vk == VK_RCONTROL {
+    if vk == VK_RMENU || vk == VK_RCONTROL || vk == VK_INSERT {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     INPUT {
@@ -292,10 +377,20 @@ fn dismiss_foreground_menu_bar_if_active() {
     }
 }
 
-/// Preserve existing clipboard text -> write text (with 3-attempt lock retry) -> SendInput Ctrl+V -> restore original clipboard.
-/// Works seamlessly across Electron (VS Code / Feishu / Chrome), native Win32 menu-bar apps (Sublime Text / Word / Notepad++),
-/// and remote desktop clients (UU Remote / GameViewer / ToDesk / Sunlogin / RDP / Parsec).
-pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> Result<(), String> {
+/// Preserve existing clipboard text -> write text (with 3-attempt lock retry) -> paste -> safely restore original clipboard.
+/// Universal compatibility across:
+/// - Standard Electron / Chromium / Office / IDE / native Win32 menu-bar apps (Sublime Text / Word / Notepad++ / JetBrains): masked Alt + WM_CANCELMODE + stepped Ctrl+V;
+/// - Terminals (Windows Terminal / Git Bash / mintty / CMD / PowerShell / PuTTY / Xshell / Alacritty / WezTerm): Shift+Insert (never prints `^V`!);
+/// - Remote desktop clients (UU Remote / GameViewer / ToDesk / Sunlogin / RDP / Parsec): 450ms sync wait + stepped hardware-scancode Ctrl+V + keep clipboard;
+/// - Elevated Administrator targets (UIPI blocked): preserves text in clipboard (no restore clobber!) so user can press Ctrl+V directly.
+pub fn paste_text_preserving_clipboard(
+    text: &str,
+    fg_proc: &str,
+    is_remote_desktop: bool,
+) -> Result<bool, String> {
+    let uipi_blocked = !is_remote_desktop && is_foreground_elevated_uipi_blocked();
+    let use_shift_insert = !is_remote_desktop && is_terminal_process(fg_proc);
+
     let mut previous: Option<String> = None;
     let mut wrote = false;
     let mut last_err = String::new();
@@ -321,19 +416,43 @@ pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> R
         return Err(last_err);
     }
 
+    // If foreground window is Administrator and Sayink is normal user, UIPI would drop SendInput silently.
+    // Keep transcribed text safely in clipboard so user never loses their speech!
+    if uipi_blocked {
+        return Ok(false);
+    }
+
     thread::sleep(Duration::from_millis(if is_remote_desktop { 450 } else { 10 }));
 
-    // Only release Alt if physically still held (masked with 0xE8 so releasing it NEVER focuses a Win32 menu bar!)
+    // Release any stray physically held modifiers so AltGr/Shift/Alt never corrupt Ctrl+V into Ctrl+Shift+V or Ctrl+Alt+V!
     let ralt_down = is_vk_down(VK_RMENU.0 as u32);
     let lalt_down = is_vk_down(VK_LMENU.0 as u32);
-    if ralt_down || lalt_down {
-        send_alt_menu_mask();
-        let mut rel = Vec::with_capacity(2);
+    let lshift_down = is_vk_down(VK_LSHIFT.0 as u32);
+    let rshift_down = is_vk_down(VK_RSHIFT.0 as u32);
+    let lctrl_down = is_vk_down(VK_LCONTROL.0 as u32);
+    let rctrl_down = is_vk_down(VK_RCONTROL.0 as u32);
+    if ralt_down || lalt_down || lshift_down || rshift_down || lctrl_down || rctrl_down {
+        if ralt_down || lalt_down {
+            send_alt_menu_mask();
+        }
+        let mut rel = Vec::with_capacity(6);
         if ralt_down {
             rel.push(make_key_input(VK_RMENU, true));
         }
         if lalt_down {
             rel.push(make_key_input(VK_LMENU, true));
+        }
+        if lshift_down {
+            rel.push(make_key_input(VK_LSHIFT, true));
+        }
+        if rshift_down {
+            rel.push(make_key_input(VK_RSHIFT, true));
+        }
+        if lctrl_down {
+            rel.push(make_key_input(VK_LCONTROL, true));
+        }
+        if rctrl_down {
+            rel.push(make_key_input(VK_RCONTROL, true));
         }
         unsafe {
             SendInput(&rel, std::mem::size_of::<INPUT>() as i32);
@@ -347,33 +466,41 @@ pub fn paste_text_preserving_clipboard(text: &str, is_remote_desktop: bool) -> R
 
     unsafe {
         let step_ms = if is_remote_desktop { 40 } else { 5 };
-        let ctrl_down = [make_key_input(VK_LCONTROL, false)];
-        SendInput(&ctrl_down, std::mem::size_of::<INPUT>() as i32);
+        let (mod_vk, key_vk) = if use_shift_insert {
+            (VK_LSHIFT, VK_INSERT)
+        } else {
+            (VK_LCONTROL, VK_V)
+        };
+
+        let mod_down = [make_key_input(mod_vk, false)];
+        SendInput(&mod_down, std::mem::size_of::<INPUT>() as i32);
         thread::sleep(Duration::from_millis(step_ms));
 
-        let v_down = [make_key_input(VK_V, false)];
-        SendInput(&v_down, std::mem::size_of::<INPUT>() as i32);
+        let k_down = [make_key_input(key_vk, false)];
+        SendInput(&k_down, std::mem::size_of::<INPUT>() as i32);
         thread::sleep(Duration::from_millis(step_ms));
 
-        let v_up = [make_key_input(VK_V, true)];
-        SendInput(&v_up, std::mem::size_of::<INPUT>() as i32);
+        let k_up = [make_key_input(key_vk, true)];
+        SendInput(&k_up, std::mem::size_of::<INPUT>() as i32);
         thread::sleep(Duration::from_millis(if is_remote_desktop { 30 } else { 5 }));
 
-        let ctrl_up = [make_key_input(VK_LCONTROL, true)];
-        SendInput(&ctrl_up, std::mem::size_of::<INPUT>() as i32);
+        let mod_up = [make_key_input(mod_vk, true)];
+        SendInput(&mod_up, std::mem::size_of::<INPUT>() as i32);
     }
 
-    // For remote desktop sessions, keep the newly transcribed text in the clipboard (do NOT overwrite back to old clipboard!)
-    // so network clipboard sync to Mac/remote PC never races with restore!
+    // For local sessions, wait 320ms (safe for heavy JVM/JetBrains/Word/Notion apps!) and restore ONLY if clipboard still holds our text.
+    // For remote desktop sessions, keep newly transcribed text in clipboard so network clipboard sync never races with restore.
     if !is_remote_desktop {
-        thread::sleep(Duration::from_millis(135));
+        thread::sleep(Duration::from_millis(320));
         if let Some(prev) = previous {
             if let Ok(mut cb_restore) = arboard::Clipboard::new() {
-                let _ = cb_restore.set_text(prev);
+                if cb_restore.get_text().ok().as_deref() == Some(text) {
+                    let _ = cb_restore.set_text(prev);
+                }
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[inline]
@@ -386,9 +513,8 @@ fn is_vk_down(vk: u32) -> bool {
 /// - Hold Ctrl + PTT key (or Shift + RightCtrl when PTT is RightCtrl) => Prompt Coach dictation!
 pub fn start_hotkey_hook(ptt_vk: Arc<AtomicU32>, tx: UnboundedSender<HotkeyEvent>) {
     thread::spawn(move || {
-        let mut active_mode: u8 = 0; // 0 = idle, 1 = ptt, 2 = prompt_ptt
-        let mut release_ticks: u8 = 0; // 180ms debounce so brief keyboard/Alt flickers NEVER cut off speech!
-        let mut cont_was_down = false;
+        let mut active_mode: u8 = 0; // 0 = idle, 1 = ptt
+        let mut release_ticks: u8 = 0; // 40ms debounce so brief keyboard/Alt flickers NEVER cut off speech!
         let mut ct_was_down = false;
 
         loop {
@@ -397,49 +523,25 @@ pub fn start_hotkey_hook(ptt_vk: Arc<AtomicU32>, tx: UnboundedSender<HotkeyEvent
             let ptt_down = is_vk_down(vk) && !tab_down;
             let ctrl = is_vk_down(VK_CONTROL.0 as u32);
             let shift = is_vk_down(VK_LSHIFT.0 as u32) || is_vk_down(VK_RSHIFT.0 as u32);
-            // If PTT key itself is RightCtrl, use Shift+RightCtrl for Prompt Coach; otherwise Ctrl+PTT!
-            let prompt_mod = if vk == VK_RCONTROL.0 as u32 { shift } else { ctrl };
 
             if ptt_down {
                 release_ticks = 0;
                 if active_mode == 0 {
                     // Mask Alt press immediately so releasing RightAlt/LeftAlt NEVER activates native Win32 Menu Bars (Sublime Text / Word / Notepad++)!
+                    // Works identically on international AltGr keyboard layouts (where RightAlt also signals LeftCtrl).
                     if vk == VK_RMENU.0 as u32 || vk == VK_LMENU.0 as u32 {
                         send_alt_menu_mask();
                     }
-                    if prompt_mod {
-                        active_mode = 2;
-                        let _ = tx.send(HotkeyEvent::PromptPttDown);
-                    } else {
-                        active_mode = 1;
-                        let _ = tx.send(HotkeyEvent::PttDown);
-                    }
-                } else if active_mode == 1 && prompt_mod {
-                    // Seamlessly upgrade to Prompt Coach if user pressed PTT slightly before Ctrl
-                    active_mode = 2;
-                    let _ = tx.send(HotkeyEvent::PromptPttDown);
+                    active_mode = 1;
+                    let _ = tx.send(HotkeyEvent::PttDown);
                 }
             } else if active_mode != 0 {
                 release_ticks = release_ticks.saturating_add(1);
                 if release_ticks >= 4 {
-                    let prev = active_mode;
                     active_mode = 0;
                     release_ticks = 0;
-                    if prev == 2 {
-                        let _ = tx.send(HotkeyEvent::PromptPttUp);
-                    } else {
-                        let _ = tx.send(HotkeyEvent::PttUp);
-                    }
+                    let _ = tx.send(HotkeyEvent::PttUp);
                 }
-            }
-
-            let cont_combo = ctrl && shift && is_vk_down(VK_SPACE.0 as u32);
-            if cont_combo && !cont_was_down {
-                cont_was_down = true;
-                // Intentionally disabled: Ctrl+Shift+Space conflicts with Windows IME / IDE shortcuts and caused accidental 2-min background recordings!
-                let _ = &tx;
-            } else if !cont_combo {
-                cont_was_down = false;
             }
 
             let ct_combo = ctrl && shift && is_vk_down(0x54); // 'T'
@@ -453,4 +555,23 @@ pub fn start_hotkey_hook(ptt_vk: Arc<AtomicU32>, tx: UnboundedSender<HotkeyEvent
             thread::sleep(Duration::from_millis(10));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_detection_routes_shift_insert_accurately() {
+        assert!(is_terminal_process("WindowsTerminal.exe"));
+        assert!(is_terminal_process("mintty.exe"));
+        assert!(is_terminal_process("CMD.EXE"));
+        assert!(is_terminal_process("powershell.exe"));
+        assert!(is_terminal_process("alacritty.exe"));
+        assert!(is_terminal_process("xshell.exe"));
+        assert!(!is_terminal_process("sublime_text.exe"));
+        assert!(!is_terminal_process("Code.exe"));
+        assert!(!is_terminal_process("WINWORD.EXE"));
+        assert!(!is_terminal_process("WeChat.exe"));
+    }
 }

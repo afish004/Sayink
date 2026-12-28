@@ -186,8 +186,10 @@ impl EngineManager {
 
                             let fg_proc = platform::get_foreground_process_name().unwrap_or_default();
                             let blocked_by_game = game_guard && matches_game_process(&fg_proc, &games);
-                            let should_paste = !blocked_by_game && !click_through && !text.is_empty();
                             let is_remote = is_remote_desktop_process(&fg_proc);
+                            let uipi_elevated = !is_remote && platform::is_foreground_elevated_uipi_blocked();
+                            let should_paste = !blocked_by_game && !click_through && !text.is_empty();
+                            let reported_pasted = should_paste && !uipi_elevated;
 
                             if let Ok(mut hist) = hist_fin.lock() {
                                 hist.insert(
@@ -199,7 +201,7 @@ impl EngineManager {
                                         asr_ms,
                                         translation: None,
                                         translate_ms: None,
-                                        pasted: should_paste,
+                                        pasted: reported_pasted,
                                         timestamp: ts,
                                     },
                                 );
@@ -218,7 +220,7 @@ impl EngineManager {
                                     "text": text,
                                     "lang": lang,
                                     "asr_ms": asr_ms,
-                                    "pasted": should_paste,
+                                    "pasted": reported_pasted,
                                     "game_blocked": blocked_by_game,
                                     "foreground_process": fg_proc,
                                 }),
@@ -226,10 +228,13 @@ impl EngineManager {
 
                             if should_paste {
                                 let paste_txt = text.clone();
+                                let fg_for_paste = fg_proc.clone();
                                 std::thread::spawn(move || {
-                                    if let Err(err) =
-                                        platform::paste_text_preserving_clipboard(&paste_txt, is_remote)
-                                    {
+                                    if let Err(err) = platform::paste_text_preserving_clipboard(
+                                        &paste_txt,
+                                        &fg_for_paste,
+                                        is_remote,
+                                    ) {
                                         eprintln!("[Sayink] Paste error: {err}");
                                     }
                                 });
