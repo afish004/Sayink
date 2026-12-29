@@ -164,6 +164,7 @@ pub fn paste_text_preserving_clipboard(
     text: &str,
     _fg_proc: &str,
     is_remote_desktop: bool,
+    _uipi_blocked: bool,
 ) -> Result<bool, String> {
     let mut previous: Option<String> = None;
     let mut wrote = false;

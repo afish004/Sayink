@@ -470,14 +470,24 @@ pub fn run() {
                     .checked_sub(std::time::Duration::from_secs(10))
                     .unwrap_or_else(std::time::Instant::now);
                 let mut last_emit_at = last_move_at;
+                let mut cached_hwnd: Option<isize> = None;
                 loop {
                     let mut poll_ms = 50u64;
                     if let Some((cx, cy)) = platform::get_cursor_pos() {
                         if let Some(win) = app_cursor.get_webview_window("overlay") {
                             #[cfg(target_os = "windows")]
-                            let hwnd_opt = win.hwnd().ok().map(|h| h.0 as isize);
+                            let hwnd_opt = match cached_hwnd {
+                                Some(h) => Some(h),
+                                None => {
+                                    cached_hwnd = win.hwnd().ok().map(|h| h.0 as isize);
+                                    cached_hwnd
+                                }
+                            };
                             #[cfg(not(target_os = "windows"))]
-                            let hwnd_opt: Option<isize> = None;
+                            let hwnd_opt: Option<isize> = {
+                                let _ = &cached_hwnd;
+                                None
+                            };
 
                             let live_rect = hwnd_opt.and_then(platform::get_window_rect);
 

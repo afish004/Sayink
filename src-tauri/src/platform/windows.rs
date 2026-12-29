@@ -387,8 +387,8 @@ pub fn paste_text_preserving_clipboard(
     text: &str,
     fg_proc: &str,
     is_remote_desktop: bool,
+    uipi_blocked: bool,
 ) -> Result<bool, String> {
-    let uipi_blocked = !is_remote_desktop && is_foreground_elevated_uipi_blocked();
     let use_shift_insert = !is_remote_desktop && is_terminal_process(fg_proc);
 
     let mut previous: Option<String> = None;
@@ -422,7 +422,7 @@ pub fn paste_text_preserving_clipboard(
         return Ok(false);
     }
 
-    thread::sleep(Duration::from_millis(if is_remote_desktop { 450 } else { 10 }));
+    thread::sleep(Duration::from_millis(if is_remote_desktop { 450 } else { 3 }));
 
     // Release any stray physically held modifiers so AltGr/Shift/Alt never corrupt Ctrl+V into Ctrl+Shift+V or Ctrl+Alt+V!
     let ralt_down = is_vk_down(VK_RMENU.0 as u32);
@@ -465,7 +465,7 @@ pub fn paste_text_preserving_clipboard(
     }
 
     unsafe {
-        let step_ms = if is_remote_desktop { 40 } else { 5 };
+        let step_ms = if is_remote_desktop { 40 } else { 3 };
         let (mod_vk, key_vk) = if use_shift_insert {
             (VK_LSHIFT, VK_INSERT)
         } else {
@@ -482,7 +482,7 @@ pub fn paste_text_preserving_clipboard(
 
         let k_up = [make_key_input(key_vk, true)];
         SendInput(&k_up, std::mem::size_of::<INPUT>() as i32);
-        thread::sleep(Duration::from_millis(if is_remote_desktop { 30 } else { 5 }));
+        thread::sleep(Duration::from_millis(if is_remote_desktop { 30 } else { 3 }));
 
         let mod_up = [make_key_input(mod_vk, true)];
         SendInput(&mod_up, std::mem::size_of::<INPUT>() as i32);

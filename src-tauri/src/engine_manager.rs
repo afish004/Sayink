@@ -177,6 +177,7 @@ impl EngineManager {
                                         &paste_txt,
                                         &fg_for_paste,
                                         is_remote,
+                                        uipi_elevated,
                                     ) {
                                         eprintln!("[Sayink] Paste error: {err}");
                                     }

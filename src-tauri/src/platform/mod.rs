@@ -51,6 +51,7 @@ mod fallback {
         _text: &str,
         _fg_proc: &str,
         _is_remote_desktop: bool,
+        _uipi_blocked: bool,
     ) -> Result<bool, String> {
         Ok(true)
     }
