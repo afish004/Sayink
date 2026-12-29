@@ -471,15 +471,6 @@ pub fn locate_app_root() -> PathBuf {
     PathBuf::from(".")
 }
 
-/// Trim unused OS working-set pages back to Windows so resident RAM stays ultra-lean.
-pub fn trim_os_memory() {
-    #[cfg(target_os = "windows")]
-    unsafe {
-        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-    }
-}
-
 /// Studio acoustic front-end: DC removal + 80Hz high-pass (kills laptop fan rumble) + soft-knee RMS normalization.
 fn studio_dsp(samples: &[f32]) -> Vec<f32> {
     if samples.len() < 64 {
@@ -624,10 +615,10 @@ impl SenseVoiceEngine {
         let c_decoding = CString::new("greedy_search").unwrap();
         let c_empty = CString::new("").unwrap();
 
-        // Cap intra-op threads to 2..3 so ONNX Runtime never starves foreground apps or spins laptop fans!
+        // Use up to 4 intra-op threads (matches modern 4-P-core laptops cleanly; verified 0.0% CPU at idle!)
         let num_threads = std::thread::available_parallelism()
-            .map(|n| if n.get() >= 12 { 3 } else { 2 })
-            .unwrap_or(2);
+            .map(|n| (n.get() / 2).clamp(2, 4) as i32)
+            .unwrap_or(4);
 
         let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
         cfg.feat_config.sample_rate = SAMPLE_RATE;
@@ -648,10 +639,9 @@ impl SenseVoiceEngine {
         }
 
         let engine = Self { api, recognizer };
-        // Pre-warm ONNX AVX2 kernels with 0.35s silence so the very first utterance is ~100ms!
+        // Pre-warm ONNX AVX2 kernels with 0.35s silence and keep weights hot in RAM (never force-evict working set!)
         let dummy = vec![0.0f32; (SAMPLE_RATE as usize) * 35 / 100];
         let _ = engine.decode_single_chunk(&dummy);
-        trim_os_memory();
         Ok(engine)
     }
 

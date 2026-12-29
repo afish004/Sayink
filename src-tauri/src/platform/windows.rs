@@ -537,7 +537,7 @@ pub fn start_hotkey_hook(ptt_vk: Arc<AtomicU32>, tx: UnboundedSender<HotkeyEvent
                 }
             } else if active_mode != 0 {
                 release_ticks = release_ticks.saturating_add(1);
-                if release_ticks >= 4 {
+                if release_ticks >= 2 {
                     active_mode = 0;
                     release_ticks = 0;
                     let _ = tx.send(HotkeyEvent::PttUp);

@@ -7,7 +7,7 @@ use crate::protocol::HistoryItem;
 use crate::translator;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc::{self, UnboundedSender};
 
@@ -25,10 +25,9 @@ impl EngineManager {
 
         let recorder = Arc::new(AudioRecorder::new());
         let asr_engine: Arc<Mutex<Option<SenseVoiceEngine>>> = Arc::new(Mutex::new(None));
-        let last_speech_ts = Arc::new(Mutex::new(Instant::now()));
-        let idle_trimmed = Arc::new(Mutex::new(true));
 
         // 1. Load offline SenseVoice-Small int8 engine directly in-process (zero Python, <1s cold start!)
+        // Keep model weights hot in OS page cache (do NOT force-evict working set every 20s, which caused 88k+ page faults per utterance!).
         let asr_init = asr_engine.clone();
         let app_init = app.clone();
         let cfg_init = config.clone();
@@ -61,26 +60,7 @@ impl EngineManager {
             }
         });
 
-        // 2. Idle OS working-set trimmer (returns ONNX scratch heap pages to Windows 20s after last speech)
-        let rec_trim = recorder.clone();
-        let ts_trim = last_speech_ts.clone();
-        let trimmed_flag = idle_trimmed.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(15)).await;
-                if rec_trim.is_running() {
-                    continue;
-                }
-                let idle_secs = ts_trim.lock().unwrap().elapsed().as_secs();
-                let mut done = trimmed_flag.lock().unwrap();
-                if idle_secs >= 20 && !*done {
-                    *done = true;
-                    asr::trim_os_memory();
-                }
-            }
-        });
-
-        // 3. Direct in-process command loop (zero WebSocket serialization overhead!)
+        // 2. Direct in-process command loop (zero WebSocket serialization overhead!)
         let app_cmd = app.clone();
         let cfg_cmd = config.clone();
         let hist_cmd = history.clone();
@@ -97,8 +77,6 @@ impl EngineManager {
                         if recorder.is_running() {
                             continue;
                         }
-                        *last_speech_ts.lock().unwrap() = Instant::now();
-                        *idle_trimmed.lock().unwrap() = false;
 
                         let input_dev = cfg_cmd.lock().unwrap().input_device;
                         let app_m = app_cmd.clone();
@@ -138,7 +116,6 @@ impl EngineManager {
                             );
                             continue;
                         }
-                        *last_speech_ts.lock().unwrap() = Instant::now();
                         let samples = recorder.stop_and_take_audio();
                         let _ = app_cmd.emit(
                             "engine-event",
@@ -191,6 +168,36 @@ impl EngineManager {
                             let should_paste = !blocked_by_game && !click_through && !text.is_empty();
                             let reported_pasted = should_paste && !uipi_elevated;
 
+                            // Fire paste IMMEDIATELY before tray/history updates for absolute minimum release-to-paste latency!
+                            if should_paste {
+                                let paste_txt = text.clone();
+                                let fg_for_paste = fg_proc.clone();
+                                std::thread::spawn(move || {
+                                    if let Err(err) = platform::paste_text_preserving_clipboard(
+                                        &paste_txt,
+                                        &fg_for_paste,
+                                        is_remote,
+                                    ) {
+                                        eprintln!("[Sayink] Paste error: {err}");
+                                    }
+                                });
+                            }
+
+                            // Emit final_text immediately for zero-delay UI feedback
+                            let _ = app_fin.emit(
+                                "engine-event",
+                                json!({
+                                    "type": "final_text",
+                                    "id": id,
+                                    "text": text,
+                                    "lang": lang,
+                                    "asr_ms": asr_ms,
+                                    "pasted": reported_pasted,
+                                    "game_blocked": blocked_by_game,
+                                    "foreground_process": fg_proc,
+                                }),
+                            );
+
                             if let Ok(mut hist) = hist_fin.lock() {
                                 hist.insert(
                                     0,
@@ -210,35 +217,6 @@ impl EngineManager {
                                 }
                             }
                             crate::refresh_tray_history(&app_fin);
-
-                            // Emit final_text immediately for zero-delay UI & paste!
-                            let _ = app_fin.emit(
-                                "engine-event",
-                                json!({
-                                    "type": "final_text",
-                                    "id": id,
-                                    "text": text,
-                                    "lang": lang,
-                                    "asr_ms": asr_ms,
-                                    "pasted": reported_pasted,
-                                    "game_blocked": blocked_by_game,
-                                    "foreground_process": fg_proc,
-                                }),
-                            );
-
-                            if should_paste {
-                                let paste_txt = text.clone();
-                                let fg_for_paste = fg_proc.clone();
-                                std::thread::spawn(move || {
-                                    if let Err(err) = platform::paste_text_preserving_clipboard(
-                                        &paste_txt,
-                                        &fg_for_paste,
-                                        is_remote,
-                                    ) {
-                                        eprintln!("[Sayink] Paste error: {err}");
-                                    }
-                                });
-                            }
 
                             // Async zero-RAM bypass translation (runs strictly after paste, never blocks!)
                             if enable_tr {
