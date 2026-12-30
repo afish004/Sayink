@@ -6,6 +6,7 @@ use crate::polish::polish_spoken_text;
 use crate::protocol::HistoryItem;
 use crate::translator;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
@@ -56,14 +57,23 @@ impl EngineManager {
                     eprintln!("[Sayink ASR] Failed to load SenseVoice: {err}");
                     let _ = app_init.emit("engine-connected", false);
                     let _ = app_init.emit("engine-event", json!({ "type": "error", "message": err }));
+                    let alert_msg = format!(
+                        "语音引擎初始化失败：\n{err}\n\n请确认已完整解压压缩包（包含 Sayink.exe、DLL 文件与 models/sense-voice 目录）。"
+                    );
+                    std::thread::spawn(move || {
+                        platform::show_error_dialog("Sayink 启动失败", &alert_msg);
+                    });
                 }
             }
         });
 
-        // 2. Direct in-process command loop (zero WebSocket serialization overhead!)
+        // 2. Direct in-process command loop (non-blocking async mic open + utterance sequence guard)
         let app_cmd = app.clone();
         let cfg_cmd = config.clone();
         let hist_cmd = history.clone();
+        let recording_desired = Arc::new(AtomicBool::new(false));
+        let mic_starting = Arc::new(AtomicBool::new(false));
+        let utterance_seq = Arc::new(AtomicU64::new(0));
         tauri::async_runtime::spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
                 let kind = cmd.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -74,48 +84,78 @@ impl EngineManager {
                             .and_then(|v| v.as_str())
                             .unwrap_or("ptt")
                             .to_string();
-                        if recorder.is_running() {
+                        recording_desired.store(true, Ordering::SeqCst);
+                        if recorder.is_running() || mic_starting.swap(true, Ordering::SeqCst) {
                             continue;
                         }
+                        let my_seq = utterance_seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                        let input_dev = cfg_cmd.lock().unwrap_or_else(|e| e.into_inner()).input_device;
+                        let rec_start = recorder.clone();
+                        let app_start = app_cmd.clone();
+                        let desired_start = recording_desired.clone();
+                        let starting_flag = mic_starting.clone();
+                        let seq_start = utterance_seq.clone();
 
-                        let input_dev = cfg_cmd.lock().unwrap().input_device;
-                        let app_m = app_cmd.clone();
-                        match recorder.start(input_dev, move |energy, bands| {
-                            let _ = app_m.emit(
-                                "engine-event",
-                                json!({
-                                    "type": "audio_level",
-                                    "energy": energy,
-                                    "spectrum": bands,
-                                }),
-                            );
-                        }) {
-                            Ok(()) => {
-                                let _ = app_cmd.emit(
+                        // Open WASAPI/CoreAudio stream on a blocking worker so slow Bluetooth HFP headsets NEVER freeze stop_recording!
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let app_m = app_start.clone();
+                            let res = rec_start.start(input_dev, move |energy, bands| {
+                                let _ = app_m.emit(
                                     "engine-event",
-                                    json!({ "type": "state", "value": "listening", "mode": mode }),
+                                    json!({
+                                        "type": "audio_level",
+                                        "energy": energy,
+                                        "spectrum": bands,
+                                    }),
                                 );
+                            });
+                            starting_flag.store(false, Ordering::SeqCst);
+                            match res {
+                                Ok(()) => {
+                                    if !desired_start.load(Ordering::SeqCst)
+                                        || seq_start.load(Ordering::SeqCst) != my_seq
+                                    {
+                                        // User already released the hotkey while mic was waking up: cleanly drop stream!
+                                        let _ = rec_start.stop_and_take_audio();
+                                        if !desired_start.load(Ordering::SeqCst) {
+                                            let _ = app_start.emit(
+                                                "engine-event",
+                                                json!({ "type": "state", "value": "idle" }),
+                                            );
+                                        }
+                                        return;
+                                    }
+                                    let _ = app_start.emit(
+                                        "engine-event",
+                                        json!({ "type": "state", "value": "listening", "mode": mode }),
+                                    );
+                                }
+                                Err(err) => {
+                                    desired_start.store(false, Ordering::SeqCst);
+                                    let _ = app_start.emit(
+                                        "engine-event",
+                                        json!({ "type": "error", "message": err }),
+                                    );
+                                    let _ = app_start.emit(
+                                        "engine-event",
+                                        json!({ "type": "state", "value": "idle" }),
+                                    );
+                                }
                             }
-                            Err(err) => {
-                                let _ = app_cmd.emit(
-                                    "engine-event",
-                                    json!({ "type": "error", "message": err }),
-                                );
+                        });
+                    }
+                    "stop_recording" => {
+                        recording_desired.store(false, Ordering::SeqCst);
+                        if !recorder.is_running() {
+                            if !mic_starting.load(Ordering::SeqCst) {
                                 let _ = app_cmd.emit(
                                     "engine-event",
                                     json!({ "type": "state", "value": "idle" }),
                                 );
                             }
-                        }
-                    }
-                    "stop_recording" => {
-                        if !recorder.is_running() {
-                            let _ = app_cmd.emit(
-                                "engine-event",
-                                json!({ "type": "state", "value": "idle" }),
-                            );
                             continue;
                         }
+                        let my_seq = utterance_seq.load(Ordering::SeqCst);
                         let samples = recorder.stop_and_take_audio();
                         let _ = app_cmd.emit(
                             "engine-event",
@@ -126,10 +166,12 @@ impl EngineManager {
                         let app_fin = app_cmd.clone();
                         let cfg_fin = cfg_cmd.clone();
                         let hist_fin = hist_cmd.clone();
+                        let seq_fin = utterance_seq.clone();
+                        let desired_fin = recording_desired.clone();
 
                         tauri::async_runtime::spawn_blocking(move || {
                             let (raw_text, lang, asr_ms) = {
-                                let guard = asr_ref.lock().unwrap();
+                                let guard = asr_ref.lock().unwrap_or_else(|e| e.into_inner());
                                 match guard.as_ref() {
                                     Some(eng) => eng.transcribe(&samples),
                                     None => (String::new(), "zh".to_string(), 0),
@@ -137,10 +179,15 @@ impl EngineManager {
                             };
                             let text = polish_spoken_text(&raw_text, &lang);
                             if text.is_empty() {
-                                let _ = app_fin.emit(
-                                    "engine-event",
-                                    json!({ "type": "state", "value": "idle" }),
-                                );
+                                // Only reset UI to idle if user has NOT started speaking a newer utterance!
+                                if seq_fin.load(Ordering::SeqCst) == my_seq
+                                    && !desired_fin.load(Ordering::SeqCst)
+                                {
+                                    let _ = app_fin.emit(
+                                        "engine-event",
+                                        json!({ "type": "state", "value": "idle" }),
+                                    );
+                                }
                                 return;
                             }
 

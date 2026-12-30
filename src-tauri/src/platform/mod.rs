@@ -18,6 +18,9 @@ mod fallback {
     use tokio::sync::mpsc::UnboundedSender;
 
     pub fn configure_realtime_qos() {}
+    pub fn show_error_dialog(title: &str, message: &str) {
+        eprintln!("[{title}] {message}");
+    }
     pub fn acquire_single_instance_lock() -> bool {
         true
     }

@@ -55,7 +55,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   idle_mode: "peek",
   ptt_hotkey: "RightAlt",
   memory_tier: "lite",
-  enable_translation: true,
+  enable_translation: false,
   translation_direction: "auto",
   en_card_duration_ms: 3200,
   game_guard_enabled: false,

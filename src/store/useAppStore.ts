@@ -213,7 +213,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const isPrompt = ev.mode === "prompt";
         tactileSound.chime();
         set((s) => ({
-          phase: "committed",
+          phase: s.phase === "listening" ? "listening" : "committed",
           utteranceId: id,
           finalText: text,
           partialText: text,

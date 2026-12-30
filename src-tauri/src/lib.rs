@@ -357,15 +357,16 @@ pub fn run() {
                 let cx_move = overlay_cx.clone();
                 let cy_move = overlay_cy.clone();
                 let sf_move = overlay_scale_x1000.clone();
-                let win_sz_cache = win.outer_size().ok();
-                let half_w = win_sz_cache.map(|s| (s.width as i32) / 2).unwrap_or(300);
-                let half_h = win_sz_cache.map(|s| (s.height as i32) / 2).unwrap_or(145);
                 win.on_window_event(move |ev| {
                     match ev {
                         tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                             sf_move.store((*scale_factor * 1000.0).round() as u32, Ordering::Relaxed);
                         }
                         tauri::WindowEvent::Moved(pos) => {
+                            let cur_scale =
+                                (sf_move.load(Ordering::Relaxed).max(500) as f64) / 1000.0;
+                            let half_w = (300.0 * cur_scale).round() as i32;
+                            let half_h = (145.0 * cur_scale).round() as i32;
                             ox_move.store(pos.x, Ordering::Relaxed);
                             oy_move.store(pos.y, Ordering::Relaxed);
                             cx_move.store(pos.x + half_w, Ordering::Relaxed);

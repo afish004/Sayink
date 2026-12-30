@@ -126,6 +126,45 @@ struct ActiveCapture {
 // SAFETY: cpal::Stream on Windows WASAPI is only ever created, kept alive, and dropped inside Mutex<Option<ActiveCapture>>.
 unsafe impl Send for ActiveCapture {}
 
+/// Downmix arbitrary interleaved PCM channels into mono without ever dropping a right-channel-only mic.
+#[inline]
+fn downmix_f32(data: &[f32], channels: usize) -> Vec<f32> {
+    if channels <= 1 {
+        return data.to_vec();
+    }
+    let inv = 1.0 / (channels as f32);
+    data.chunks(channels)
+        .map(|f| f.iter().copied().sum::<f32>() * inv)
+        .collect()
+}
+
+#[inline]
+fn downmix_i16(data: &[i16], channels: usize) -> Vec<f32> {
+    let ch = channels.max(1);
+    let inv = 1.0 / (32768.0 * ch as f32);
+    data.chunks(ch)
+        .map(|f| f.iter().map(|&s| s as f32).sum::<f32>() * inv)
+        .collect()
+}
+
+#[inline]
+fn downmix_u16(data: &[u16], channels: usize) -> Vec<f32> {
+    let ch = channels.max(1);
+    let inv = 1.0 / (32768.0 * ch as f32);
+    data.chunks(ch)
+        .map(|f| f.iter().map(|&s| s as f32 - 32768.0).sum::<f32>() * inv)
+        .collect()
+}
+
+#[inline]
+fn downmix_i32(data: &[i32], channels: usize) -> Vec<f32> {
+    let ch = channels.max(1);
+    let inv = 1.0 / (2_147_483_648.0 * ch as f64);
+    data.chunks(ch)
+        .map(|f| (f.iter().map(|&s| s as f64).sum::<f64>() * inv) as f32)
+        .collect()
+}
+
 pub struct AudioRecorder {
     running: Arc<AtomicBool>,
     buffer: Arc<Mutex<Vec<f32>>>,
@@ -177,7 +216,7 @@ impl AudioRecorder {
         let stream_cfg: StreamConfig = default_cfg.into();
 
         {
-            let mut buf = self.buffer.lock().unwrap();
+            let mut buf = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
             buf.clear();
         }
 
@@ -192,13 +231,13 @@ impl AudioRecorder {
             }
             let samples_16k = resample_to_16k(&mono, native_rate);
             {
-                let mut g = buf_cb.lock().unwrap();
+                let mut g = buf_cb.lock().unwrap_or_else(|e| e.into_inner());
                 if g.len() < MAX_RECORD_SAMPLES {
                     g.extend_from_slice(&samples_16k);
                 }
             }
             let should_emit = {
-                let mut ts = last_emit.lock().unwrap();
+                let mut ts = last_emit.lock().unwrap_or_else(|e| e.into_inner());
                 if ts.elapsed().as_millis() >= 32 {
                     *ts = Instant::now();
                     true
@@ -219,12 +258,7 @@ impl AudioRecorder {
                 .build_input_stream(
                     &stream_cfg,
                     move |data: &[f32], _| {
-                        let mono: Vec<f32> = if channels <= 1 {
-                            data.to_vec()
-                        } else {
-                            data.chunks(channels).map(|f| f[0]).collect()
-                        };
-                        push_mono(mono);
+                        push_mono(downmix_f32(data, channels));
                     },
                     err_fn,
                     None,
@@ -234,11 +268,7 @@ impl AudioRecorder {
                 .build_input_stream(
                     &stream_cfg,
                     move |data: &[i16], _| {
-                        let mono: Vec<f32> = data
-                            .chunks(channels.max(1))
-                            .map(|f| f[0] as f32 / 32768.0)
-                            .collect();
-                        push_mono(mono);
+                        push_mono(downmix_i16(data, channels));
                     },
                     err_fn,
                     None,
@@ -248,11 +278,7 @@ impl AudioRecorder {
                 .build_input_stream(
                     &stream_cfg,
                     move |data: &[u16], _| {
-                        let mono: Vec<f32> = data
-                            .chunks(channels.max(1))
-                            .map(|f| (f[0] as f32 - 32768.0) / 32768.0)
-                            .collect();
-                        push_mono(mono);
+                        push_mono(downmix_u16(data, channels));
                     },
                     err_fn,
                     None,
@@ -262,11 +288,7 @@ impl AudioRecorder {
                 .build_input_stream(
                     &stream_cfg,
                     move |data: &[i32], _| {
-                        let mono: Vec<f32> = data
-                            .chunks(channels.max(1))
-                            .map(|f| (f[0] as f64 / 2_147_483_648.0) as f32)
-                            .collect();
-                        push_mono(mono);
+                        push_mono(downmix_i32(data, channels));
                     },
                     err_fn,
                     None,
@@ -280,20 +302,39 @@ impl AudioRecorder {
             self.running.store(false, Ordering::SeqCst);
             return Err(format!("启动麦克风失败: {e}"));
         }
-        *self.active.lock().unwrap() = Some(ActiveCapture { _stream: stream });
+        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveCapture { _stream: stream });
         Ok(())
     }
 
     /// Instant (<0.1ms) non-blocking stop: takes captured 16kHz PCM immediately and drops WASAPI stream on background thread!
     pub fn stop_and_take_audio(&self) -> Vec<f32> {
         self.running.store(false, Ordering::SeqCst);
-        let active = self.active.lock().unwrap().take();
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(cap) = active {
             std::thread::spawn(move || {
                 drop(cap);
             });
         }
-        let mut g = self.buffer.lock().unwrap();
+        let mut g = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_channel_downmix_preserves_right_only_mic() {
+        let stereo_right_only = [0.0f32, 0.8, 0.0, -0.4];
+        let mono = downmix_f32(&stereo_right_only, 2);
+        assert_eq!(mono.len(), 2);
+        assert!((mono[0] - 0.4).abs() < 1e-6);
+        assert!((mono[1] + 0.2).abs() < 1e-6);
+
+        let stereo_i16 = [0i16, 16384, 0, -16384];
+        let mono_i16 = downmix_i16(&stereo_i16, 2);
+        assert!((mono_i16[0] - 0.25).abs() < 1e-4);
+        assert!((mono_i16[1] + 0.25).abs() < 1e-4);
     }
 }

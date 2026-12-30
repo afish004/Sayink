@@ -44,7 +44,7 @@ impl Default for AppConfig {
                 "RightAlt".to_string()
             },
             memory_tier: "lite".to_string(),
-            enable_translation: true,
+            enable_translation: false,
             translation_direction: "auto".to_string(),
             en_card_duration_ms: 3200,
             game_guard_enabled: false,
@@ -154,6 +154,7 @@ mod tests {
         let parsed: AppConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.skin, "moonstone");
         assert_eq!(parsed.memory_tier, "lite");
+        assert!(!parsed.enable_translation);
         assert!(!parsed.game_guard_enabled);
     }
 

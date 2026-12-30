@@ -25,11 +25,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, PostMessageW, SetWindowLongPtrW, SetWindowPos, GUITHREADINFO,
-    GUI_INMENUMODE, GUI_POPUPMENUMODE, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, WM_CANCELMODE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    GetWindowThreadProcessId, MessageBoxW, PostMessageW, SetWindowLongPtrW, SetWindowPos,
+    GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE, GWL_EXSTYLE, HWND_TOPMOST, MB_ICONERROR,
+    MB_OK, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CANCELMODE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
+
+/// Show a native Win32 error alert so missing DLLs/models never fail silently without a console window.
+pub fn show_error_dialog(title: &str, message: &str) {
+    use windows::core::PCWSTR;
+    let w_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let w_msg: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            HWND::default(),
+            PCWSTR(w_msg.as_ptr()),
+            PCWSTR(w_title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
 
 /// Opt out of Windows 11 Background EcoQoS / Intel Hybrid E-Core demotion & timer coalescing.
 /// Because Sayink uses WS_EX_NOACTIVATE (never takes foreground focus), Windows 11 Thread Director

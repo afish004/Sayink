@@ -39,6 +39,7 @@ struct CGPoint {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+    fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
     fn CGEventCreate(source: *const c_void) -> *mut c_void;
     fn CGEventGetLocation(event: *const c_void) -> CGPoint;
     fn CGEventCreateKeyboardEvent(
@@ -56,6 +57,18 @@ extern "C" {
 }
 
 pub fn configure_realtime_qos() {}
+
+pub fn show_error_dialog(title: &str, message: &str) {
+    let esc_t = title.replace('\\', "\\\\").replace('"', "\\\"");
+    let esc_m = message
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let script = format!("display alert \"{esc_t}\" message \"{esc_m}\" as critical");
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .status();
+}
 
 pub fn acquire_single_instance_lock() -> bool {
     extern "C" {
@@ -108,7 +121,7 @@ pub fn get_window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
 }
 
 pub fn is_left_mouse_down() -> bool {
-    false
+    unsafe { CGEventSourceButtonState(KCG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE, 0) }
 }
 
 pub fn set_window_pos_noactivate(_hwnd: isize, _x: i32, _y: i32) {}
