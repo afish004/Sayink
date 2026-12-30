@@ -12,7 +12,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    SetPriorityClass, SetProcessInformation, ProcessPowerThrottling,
+    ABOVE_NORMAL_PRIORITY_CLASS, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
@@ -27,6 +30,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, WM_CANCELMODE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT,
 };
+
+/// Opt out of Windows 11 Background EcoQoS / Intel Hybrid E-Core demotion & timer coalescing.
+/// Because Sayink uses WS_EX_NOACTIVATE (never takes foreground focus), Windows 11 Thread Director
+/// otherwise demotes it to slow E-cores behind browsers/IDEs/Wallpaper Engine after boot/idle.
+/// Uses 0% CPU at idle while guaranteeing instant P-core preemption during the ~100ms ASR burst.
+pub fn configure_realtime_qos() {
+    unsafe {
+        let proc = GetCurrentProcess();
+        let _ = SetPriorityClass(proc, ABOVE_NORMAL_PRIORITY_CLASS);
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+                | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: 0,
+        };
+        let _ = SetProcessInformation(
+            proc,
+            ProcessPowerThrottling,
+            &state as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+    }
+}
 
 /// Acquire a single-instance OS mutex so double-clicking Sayink.exe NEVER spawns duplicate hotkey listeners!
 /// Returns false if another instance is already running.

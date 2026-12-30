@@ -276,6 +276,7 @@ pub fn run() {
         eprintln!("[Sayink] Another instance is already running; exiting cleanly.");
         return;
     }
+    platform::configure_realtime_qos();
     tauri::Builder::default()
         .setup(|app| {
             let cfg_path = app

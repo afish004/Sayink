@@ -55,6 +55,8 @@ extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
+pub fn configure_realtime_qos() {}
+
 pub fn acquire_single_instance_lock() -> bool {
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;

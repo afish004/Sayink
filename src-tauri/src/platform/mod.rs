@@ -17,6 +17,7 @@ mod fallback {
     use std::sync::Arc;
     use tokio::sync::mpsc::UnboundedSender;
 
+    pub fn configure_realtime_qos() {}
     pub fn acquire_single_instance_lock() -> bool {
         true
     }
